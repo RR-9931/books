@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>书斋</title>
-<link rel="manifest" href="manifest.webmanifest">
+<link rel="manifest" href="manifest.webmanifest?v=4">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#eaeeec">
@@ -59,6 +59,8 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .dot{width:7px;height:7px;border-radius:50%;background:var(--muted);flex:none}
 .dot.ok{background:var(--accent)} .dot.warn{background:#c2902d} .dot.err{background:var(--danger)}
 .head-actions{display:flex;gap:8px;align-items:center;flex:none}
+.lib-head h1{white-space:nowrap}
+@media (max-width:600px){.lib-head{flex-wrap:wrap;align-items:flex-start;gap:14px}.lib-head>div:first-child{flex:1 1 100%}.head-actions{flex:1 1 100%;justify-content:flex-end;flex-wrap:wrap}}
 .head-actions .btn{white-space:nowrap}
 .btn{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:9px 16px;font-size:15px}
 .btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600}
@@ -991,20 +993,40 @@ async function copyText(t) {
   try { const ta = document.createElement('textarea'); ta.value = t; ta.style.cssText = 'position:fixed;opacity:0'; document.body.append(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok; } catch (e) { return false; }
 }
 let recCtl = null;
-function recPrompt(exclude) {
-  const books = [...S.books.values()].sort((a, b) => lastTouch(b) - lastTouch(a)).slice(0, 80);
-  const shelf = books.map(b => { const p = effProg(b); return '- 《' + b.title + '》' + (b.author ? ' 作者：' + b.author : '') + (b.lang === 'en' ? '（英文）' : '') + '，' + progLabel(b, p); }).join('\n');
-  return '你是一个很懂中文网络小说、出版小说和英文书的选书顾问。下面是一位读者书架上的书和阅读状态（读得越多越能代表口味，「已读完」最重要）。\n'
-    + '请根据他的口味推荐 6 本他书架上没有的书。\n要求：\n'
-    + '- 大部分推荐中文书（网文或出版书都可以）；书架上有英文书的话，可以推荐 1 到 2 本英文书。\n'
-    + '- 只推荐真实存在、你很有把握的书，书名和作者必须准确；没把握的不要写。\n'
-    + '- 不要推荐书架上已有的书' + (exclude.length ? '，也不要推荐「已经推荐过」里的书' : '') + '。\n'
-    + '- 推荐理由用简体中文，一到两句，具体说出跟他书架上哪一本像、或为什么适合他。\n'
-    + '只输出 JSON 数组，不要任何其他文字。格式：[{"title":"书名（不要书名号）","author":"作者","tag":"类型，例如 历史穿越","reason":"推荐理由"}]\n\n'
-    + '书架：\n' + (shelf || '（书架是空的）') + (exclude.length ? '\n\n已经推荐过：\n' + exclude.map(t => '- ' + t).join('\n') : '');
+/* the shelf goes to the books-ai Edge Function, which asks Claude (the API key stays on the server) */
+async function recFetch(exclude, signal) {
+  const shelf = [...S.books.values()].sort((a, b) => lastTouch(b) - lastTouch(a)).slice(0, 80).map(b => {
+    const st = statusOf(b);
+    return { title: b.title, author: b.author || '', group: b.group || '', lang: b.lang || '', minutes: Math.round(totalTime(b) / 60),
+      state: st === 'reading' ? '在读，' + progLabel(b, effProg(b)) : STATUS[st] };
+  });
+  const group = S.grp && S.grp !== '__none' ? S.grp : '';
+  const fail = hint => { const e = new Error(hint); e.hint = hint; return e; };
+  let token = '';
+  try { token = (await SB.auth.getSession()).data.session.access_token; } catch (e) { throw fail('登入过期了：登出再登入一次就好。'); }
+  const ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 90000);
+  signal.addEventListener('abort', () => ctl.abort());
+  let r, raw = '', j = null;
+  try {
+    r = await fetch(CFG.url + '/functions/v1/books-ai', { method: 'POST', signal: ctl.signal,
+      headers: { 'content-type': 'application/json', apikey: CFG.key, Authorization: 'Bearer ' + token },
+      body: JSON.stringify({ shelf, exclude, group }) });
+    raw = await r.text(); try { j = JSON.parse(raw); } catch (e) {}
+  } catch (e) {
+    if (signal.aborted) throw { code: 'cancelled' };
+    throw fail(ctl.signal.aborted ? '等了 90 秒还没回来，Claude 可能在忙，等一下再按「换一批」。' : '连不上网络，联网后再按「换一批」。');
+  } finally { clearTimeout(tm); }
+  if (!j || !('ok' in j)) {   // stopped at Supabase's door, before our code ran
+    throw fail(r.status === 404 ? '还没装荐书程序：去 Supabase 部署 Edge Function「books-ai」（代码在 GitHub repo 的 push/books-ai.ts）。'
+      : r.status === 401 ? '被 Supabase 门口挡住：books-ai 的「Verify JWT」要关掉，关了按 Save。（原话：' + raw.slice(0, 100) + '）'
+      : 'Supabase 回了 ' + r.status + '：' + raw.slice(0, 140));
+  }
+  if (!j.ok) throw fail(j.error === 'nokey' ? '还没给 Claude 的钥匙：Supabase → Edge Functions → Secrets 加 ANTHROPIC_API_KEY。'
+    : j.error === 'auth' ? '登入过期了：登出再登入一次就好。' : String(j.error || '推荐失败了'));
+  return j.recs;
 }
 async function openRecs() {
-  if (!S.sample) return;
+  if (!S.db) return;
   const scrim = el('div', 'scrim'); const m = el('div', 'modal'); m.setAttribute('role', 'dialog');
   const status = el('div', 'rec-status'); const list = el('div', 'recs');
   const more = el('button', 'btn primary', '换一批'); const copyAll = el('button', 'btn', '复制全部书名'); const close = el('button', 'btn', '关闭');
@@ -1030,12 +1052,12 @@ async function openRecs() {
     const exclude = fresh ? LS.get('sz.recSeen', []) : [];
     recCtl = new AbortController();
     try {
-      const data = await S.sample.json(recPrompt(exclude.slice(-60)), { signal: recCtl.signal, modelTier: 'default', cache: !fresh });
+      const data = await recFetch(exclude.slice(-60), recCtl.signal);
       const recs = (Array.isArray(data) ? data : []).filter(r => r && typeof r.title === 'string' && r.title.trim())
         .map(r => ({ title: String(r.title).replace(/[《》]/g, '').trim().slice(0, 80), author: String(r.author || '').slice(0, 60), tag: String(r.tag || '').slice(0, 30), reason: String(r.reason || '').slice(0, 300) }));
       if (!recs.length) throw { code: 'empty' };
       LS.set('sz.recs', recs); LS.set('sz.recSeen', exclude.concat(recs.map(r => r.title)).slice(-120));
-      status.textContent = '根据你书架上的 ' + S.books.size + ' 本书挑的。书名可能有出入，搜之前可以核对一下作者。';
+      status.textContent = (S.grp && S.grp !== '__none' ? '照你「' + S.grp + '」分组的口味挑的。' : '根据你书架上的 ' + S.books.size + ' 本书挑的。') + '书名可能有出入，搜之前可以核对一下作者。';
       draw(recs);
     } catch (e) {
       const code = e && e.code;
@@ -1043,6 +1065,7 @@ async function openRecs() {
       status.textContent = code === 'not_granted' ? '你没有允许书斋使用 Claude，所以推荐不了。重新打开书斋，再按一次「荐书」并选择允许就可以。'
         : code === 'rate_limited' ? '问得太频繁了，等一两分钟再按「换一批」。'
         : code === 'empty' ? '这次没拿到推荐，按「换一批」再试一次。'
+        : e && e.hint ? e.hint
         : '推荐失败了，等一下再试。' + (e && e.message ? '（' + e.message + '）' : '');
     } finally { more.disabled = false; recCtl = null; }
   };
@@ -1555,6 +1578,7 @@ async function startSync(user) {
   LS.set('sz.uid', uid);
   const db = makeDb(uid), assets = makeAssets(uid);
   S.db = db; S.uid = uid; S.assets = assets;
+  $('#recBtn').hidden = false;
   const t = setTimeout(() => setSync(navigator.onLine ? 'slow' : 'offline'), 10000);
   db.collection('data/users/' + uid).onSnapshot(snap => {
     if (!snap.metadata.fromCache) { clearTimeout(t); setSync(navigator.onLine ? 'ok' : 'offline'); flushRemote(); setTimeout(backfillCovers, 2000); S.allDocs = Array.from(snap.docs).filter(d => d.exists).map(d => ({ id: d.id, data: JSON.parse(JSON.stringify(d.data())) })); }
