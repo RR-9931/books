@@ -1,11 +1,13 @@
 // 书斋 · 荐书（Supabase Edge Function：books-ai）
-// 读书架上的书和阅读状态，请 AI（Gemini 或 Claude）推荐几本书架上没有的书。
+// 两件事，都请 AI（Gemini 或 Claude）做：
+//   ✨ 荐书：读书架上的书和阅读状态，推荐几本书架上没有的书。
+//   📖 前情提要（action: "recap"）：读你读到的地方之前几章，整理人物和剧情，不剧透后面。
 // 部署：Edge Functions → Deploy a new function → Via Editor，名字填 books-ai，贴上这整个文件 → Deploy。
 // 部署后把 Verify JWT 关掉（这里自己检查登入 token）。
 // AI 二选一，钥匙放在 Edge Functions → Secrets：
 //   GEMINI_API_KEY    —— Google Gemini（aistudio.google.com 拿，有免费额度）。两把都有的话优先用这个。
 //   ANTHROPIC_API_KEY —— Claude（别拖了拍照建待办用的是同一把）。
-// 想换模型：在 Secrets 加 BOOKS_AI_MODEL，例如 gemini-flash-latest、gemini-pro-latest、claude-sonnet-5-5。
+// 想换模型：在 Secrets 加 BOOKS_AI_MODEL，例如 gemini-flash-latest、claude-sonnet-5-5（gemini-pro-latest 要开付费，免费版额度是 0）。
 //   名字是 claude 开头就用 Claude，gemini 开头就用 Gemini。
 
 const BASE = Deno.env.get("SUPABASE_URL")!;
@@ -32,6 +34,32 @@ async function userOf(req: Request): Promise<string | null> {
 
 const clip = (s: unknown, n: number) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
+// one prompt in, the model's text out (or a readable error)
+async function askAI(prompt: string, maxTokens: number, useGemini: boolean, want: string, gKey?: string, aKey?: string): Promise<{ text: string; error?: string }> {
+  if (useGemini) {
+    const model = want || "gemini-flash-latest";
+    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+      method: "POST",
+      headers: { "x-goog-api-key": gKey!, "content-type": "application/json" },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: Math.max(maxTokens, 8192) } }),
+    });
+    const j: any = await r.json().catch(() => ({}));
+    if (!r.ok) return { text: "", error: "Gemini（" + model + "）：" + (j?.error?.message || r.status) };
+    const text = (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("");
+    if (!text) return { text: "", error: "Gemini 没给答案（" + (j?.candidates?.[0]?.finishReason || j?.promptFeedback?.blockReason || "空的") + "）" };
+    return { text };
+  }
+  const model = want || "claude-sonnet-5-5";
+  const r = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": aKey!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({ model, max_tokens: Math.min(maxTokens, 4000), messages: [{ role: "user", content: prompt }] }),
+  });
+  const j: any = await r.json().catch(() => ({}));
+  if (!r.ok) return { text: "", error: "Claude（" + model + "）：" + (j?.error?.message || r.status) };
+  return { text: (j.content || []).map((c: any) => c.text || "").join("") };
+}
+
 Deno.serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: cors });
   try {
@@ -44,6 +72,29 @@ Deno.serve(async (req) => {
     if (useGemini ? !gKey : !aKey) return out({ ok: false, error: "nokey", need: useGemini ? "GEMINI_API_KEY" : (gKey ? "ANTHROPIC_API_KEY" : "GEMINI_API_KEY") });
 
     const body: any = await req.json().catch(() => ({}));
+    const ask = (prompt: string, maxTokens: number) => askAI(prompt, maxTokens, useGemini, want, gKey, aKey);
+
+    if (body.action === "recap") {
+      const titles = (Array.isArray(body.titles) ? body.titles : []).slice(-300).map((t: unknown) => clip(t, 60)).filter(Boolean);
+      const text = String(body.text || "").slice(-24000);
+      if (!text.trim()) return out({ ok: false, error: "没有内容可以整理" }, 400);
+      const prompt = "下面是一本小说《" + clip(body.title, 80) + "》" + (body.author ? "（作者：" + clip(body.author, 40) + "）" : "")
+        + "里，读者读到的地方之前的内容。读者隔了几天没读，忘了前面的剧情，请帮他做前情提要。\n"
+        + "要求：\n- 只根据下面给的内容和章节名写，不要剧透「读到这里」之后的任何情节，就算你读过这本书也不要讲后面。\n"
+        + "- 用简体中文，口语一点，像朋友帮他回忆。\n- story：前面发生了什么，重点放在最近几章，150 到 300 字。\n"
+        + "- now：他读到的那个位置，正在发生什么，一两句。\n- people：最近几章重要的人物，最多 10 个，每个一句话说他是谁、跟主角什么关系。\n"
+        + "只输出 JSON，不要任何其他文字：{\"now\":\"…\",\"story\":\"…\",\"people\":[{\"name\":\"…\",\"who\":\"…\"}]}\n\n"
+        + "目前读到：" + clip(body.upto, 60) + "\n\n最近的章节名（旧到新）：\n" + titles.join("\n") + "\n\n最近几章的内容：\n" + text;
+      const r = await ask(prompt, 4000);
+      if (r.error) return out({ ok: false, error: r.error }, 502);
+      let res: any;
+      try { res = JSON.parse(r.text.slice(r.text.indexOf("{"), r.text.lastIndexOf("}") + 1)); }
+      catch (_) { return out({ ok: false, error: "看不懂 AI 的回答：" + r.text.slice(0, 200) }, 502); }
+      const people = (Array.isArray(res.people) ? res.people : []).slice(0, 12).map((x: any) => ({ name: clip(x?.name, 30), who: clip(x?.who, 120) })).filter((x: any) => x.name);
+      return out({ ok: true, now: clip(res.now, 300), story: String(res.story || "").trim().slice(0, 1500), people });
+    }
+    if (body.action && body.action !== "recs") return out({ ok: false, error: "action" }, 400);
+
     const shelf = (Array.isArray(body.shelf) ? body.shelf : []).slice(0, 80).map((b: any) => {
       const bits = ["《" + clip(b.title, 80) + "》"];
       if (b.author) bits.push("作者：" + clip(b.author, 40));
@@ -67,29 +118,9 @@ Deno.serve(async (req) => {
       + "书架：\n" + (shelf.join("\n") || "（书架是空的）")
       + (exclude.length ? "\n\n已经推荐过：\n" + exclude.map((t: string) => "- " + t).join("\n") : "");
 
-    let text = "";
-    if (useGemini) {
-      const model = want || "gemini-flash-latest";
-      const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
-        method: "POST",
-        headers: { "x-goog-api-key": gKey!, "content-type": "application/json" },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: 8192 } }),
-      });
-      const j: any = await r.json().catch(() => ({}));
-      if (!r.ok) return out({ ok: false, error: "Gemini（" + model + "）：" + (j?.error?.message || r.status) }, 502);
-      text = (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("");
-      if (!text) return out({ ok: false, error: "Gemini 没给答案（" + (j?.candidates?.[0]?.finishReason || j?.promptFeedback?.blockReason || "空的") + "）" }, 502);
-    } else {
-      const model = want || "claude-sonnet-5-5";
-      const r = await fetch("https://api.anthropic.com/v1/messages", {
-        method: "POST",
-        headers: { "x-api-key": aKey!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model, max_tokens: 2000, messages: [{ role: "user", content: prompt }] }),
-      });
-      const j: any = await r.json().catch(() => ({}));
-      if (!r.ok) return out({ ok: false, error: "Claude（" + model + "）：" + (j?.error?.message || r.status) }, 502);
-      text = (j.content || []).map((c: any) => c.text || "").join("");
-    }
+    const ar = await ask(prompt, 8192);
+    if (ar.error) return out({ ok: false, error: ar.error }, 502);
+    const text = ar.text;
     let recs: any;
     try { recs = JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1)); }
     catch (_) { return out({ ok: false, error: "看不懂 AI 的回答：" + text.slice(0, 200) }, 502); }
