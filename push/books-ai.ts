@@ -9,6 +9,7 @@
 //   ANTHROPIC_API_KEY —— Claude（别拖了拍照建待办用的是同一把）。
 // 想换模型：在 Secrets 加 BOOKS_AI_MODEL，例如 gemini-flash-latest、claude-sonnet-5-5（gemini-pro-latest 要开付费，免费版额度是 0）。
 //   名字是 claude 开头就用 Claude，gemini 开头就用 Gemini。
+// Gemini 塞车（high demand）时：自己等一下重试 → 换 gemini-flash-lite-latest → 有 ANTHROPIC_API_KEY 的话再换 Claude。
 
 const BASE = Deno.env.get("SUPABASE_URL")!;
 const APIKEY = Deno.env.get("SUPABASE_ANON_KEY") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
@@ -34,30 +35,60 @@ async function userOf(req: Request): Promise<string | null> {
 
 const clip = (s: unknown, n: number) => String(s ?? "").replace(/\s+/g, " ").trim().slice(0, n);
 
-// one prompt in, the model's text out (or a readable error)
-async function askAI(prompt: string, maxTokens: number, useGemini: boolean, want: string, gKey?: string, aKey?: string): Promise<{ text: string; error?: string }> {
-  if (useGemini) {
-    const model = want || "gemini-flash-latest";
-    const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
-      method: "POST",
-      headers: { "x-goog-api-key": gKey!, "content-type": "application/json" },
-      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: Math.max(maxTokens, 8192) } }),
-    });
-    const j: any = await r.json().catch(() => ({}));
-    if (!r.ok) return { text: "", error: "Gemini（" + model + "）：" + (j?.error?.message || r.status) };
-    const text = (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("");
-    if (!text) return { text: "", error: "Gemini 没给答案（" + (j?.candidates?.[0]?.finishReason || j?.promptFeedback?.blockReason || "空的") + "）" };
-    return { text };
-  }
-  const model = want || "claude-sonnet-5-5";
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+// Google says "high demand" / overloaded / rate limit → worth trying again or trying another model
+const busy = (status: number, msg: string) => status === 429 || status >= 500 || /high demand|overloaded|unavailable|try again/i.test(msg);
+
+async function geminiOnce(model: string, prompt: string, maxTokens: number, gKey: string) {
+  const r = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+    method: "POST",
+    headers: { "x-goog-api-key": gKey, "content-type": "application/json" },
+    body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: { responseMimeType: "application/json", maxOutputTokens: Math.max(maxTokens, 8192) } }),
+  });
+  const j: any = await r.json().catch(() => ({}));
+  if (!r.ok) { const m = String(j?.error?.message || r.status); return { text: "", error: "Gemini（" + model + "）：" + m, busy: busy(r.status, m) }; }
+  const text = (j?.candidates?.[0]?.content?.parts || []).map((p: any) => p.text || "").join("");
+  if (!text) return { text: "", error: "Gemini 没给答案（" + (j?.candidates?.[0]?.finishReason || j?.promptFeedback?.blockReason || "空的") + "）", busy: false };
+  return { text, busy: false };
+}
+
+async function claudeOnce(model: string, prompt: string, maxTokens: number, aKey: string) {
   const r = await fetch("https://api.anthropic.com/v1/messages", {
     method: "POST",
-    headers: { "x-api-key": aKey!, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    headers: { "x-api-key": aKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
     body: JSON.stringify({ model, max_tokens: Math.min(maxTokens, 4000), messages: [{ role: "user", content: prompt }] }),
   });
   const j: any = await r.json().catch(() => ({}));
-  if (!r.ok) return { text: "", error: "Claude（" + model + "）：" + (j?.error?.message || r.status) };
-  return { text: (j.content || []).map((c: any) => c.text || "").join("") };
+  if (!r.ok) { const m = String(j?.error?.message || r.status); return { text: "", error: "Claude（" + model + "）：" + m, busy: busy(r.status, m) }; }
+  return { text: (j.content || []).map((c: any) => c.text || "").join(""), busy: false };
+}
+
+// one prompt in, the model's text out (or a readable error).
+// Gemini busy → wait and retry, then the lighter Flash-Lite (its own quota), then Claude if that key exists.
+async function askAI(prompt: string, maxTokens: number, useGemini: boolean, want: string, gKey?: string, aKey?: string): Promise<{ text: string; error?: string }> {
+  const plan: { kind: "g" | "c"; model: string }[] = [];
+  if (useGemini) {
+    const main = want || "gemini-flash-latest";
+    plan.push({ kind: "g", model: main }, { kind: "g", model: main });
+    for (const m of ["gemini-flash-latest", "gemini-flash-lite-latest"]) if (m !== main) plan.push({ kind: "g", model: m });
+    if (aKey) plan.push({ kind: "c", model: "claude-sonnet-5-5" });
+  } else {
+    const main = want || "claude-sonnet-5-5";
+    plan.push({ kind: "c", model: main }, { kind: "c", model: main });
+    if (gKey) plan.push({ kind: "g", model: "gemini-flash-latest" });
+  }
+  let first = "", last = "";
+  for (let i = 0; i < plan.length; i++) {
+    if (i) await sleep(i === 1 ? 1500 : 800);
+    const p = plan[i];
+    let r: { text: string; error?: string; busy: boolean };
+    try { r = p.kind === "g" ? await geminiOnce(p.model, prompt, maxTokens, gKey!) : await claudeOnce(p.model, prompt, maxTokens, aKey!); }
+    catch (e: any) { r = { text: "", error: String(e?.message || e), busy: true }; }
+    if (!r.error) return { text: r.text };
+    first = first || r.error; last = r.error;
+    if (!r.busy) return { text: "", error: r.error };
+  }
+  return { text: "", error: "busy：" + (last || first) };
 }
 
 Deno.serve(async (req) => {

@@ -1099,6 +1099,7 @@ async function aiCall(payload, signal) {
   }
   if (!j.ok) throw fail(j.error === 'nokey' ? '还没给 AI 的钥匙：Supabase → Edge Functions → Secrets 加 ' + (j.need || 'GEMINI_API_KEY') + '。'
     : j.error === 'auth' ? '登入过期了：登出再登入一次就好。'
+    : /^busy：/.test(j.error || '') ? 'AI 那边塞车，我已经帮你重试、换了备用模型，还是挤不进去。过几分钟再按一次。（原话：' + j.error.slice(5, 160) + '）'
     : j.error === 'action' ? 'Supabase 上的 books-ai 是旧版：把 push/books-ai.ts 的新代码贴进去，按 Deploy。'
     : String(j.error || 'AI 没成功'));
   return j;
