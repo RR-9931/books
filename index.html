@@ -100,6 +100,17 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .modal .rec p{margin:0 0 10px;font-size:14px;line-height:1.65;color:var(--ink)}
 .rec .cp{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:6px 14px;font-size:13px}
 .rec .cp.done{color:var(--accent);border-color:var(--accent)}
+.rec .acts{display:flex;flex-wrap:wrap;gap:6px}
+.rec .cp.go{color:var(--accent);border-color:var(--accent)}
+.rec .cp.add{color:var(--muted);border-style:dashed}
+.lk-list{display:flex;flex-direction:column;gap:8px;margin:2px 0}
+.lk-row{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}
+.lk-row div{flex:1;min-width:0}
+.lk-row b{display:block;font-size:15px}
+.lk-row small{display:block;color:var(--muted);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.lk-row button{border:0;background:none;color:var(--danger);font-size:14px;padding:6px}
+.lk-in{width:100%;box-sizing:border-box;font:inherit;font-size:16px;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:11px 12px}
+.lk-msg{min-height:1.3em;margin:0;font-size:13px;color:var(--danger)}
 .rec-status{color:var(--muted);font-size:14px;line-height:1.7;padding:6px 0}
 .chips{display:flex;gap:8px;overflow-x:auto;margin:0 0 18px;padding-bottom:2px;scrollbar-width:none}
 .chips::-webkit-scrollbar{display:none}
@@ -1025,6 +1036,51 @@ async function recFetch(exclude, signal) {
     : j.error === 'auth' ? '登入过期了：登出再登入一次就好。' : String(j.error || '推荐失败了'));
   return j.recs;
 }
+/* search links the reader sets up himself; {q} in the address becomes the book title */
+S.links = LS.get('sz.links', []);
+function linkUrl(tpl, q) {
+  const e = encodeURIComponent(q);
+  return /\{q\}|%s/.test(tpl) ? tpl.replace(/\{q\}|%s/g, e) : tpl + e;
+}
+function openLink(lk, title) {
+  const u = linkUrl(lk.url, title);
+  const w = window.open(u, '_blank', 'noopener');
+  if (!w) location.href = u;
+}
+function saveLinks(items) {
+  S.links = items; LS.set('sz.links', items);
+  if (S.db) S.db.doc('data/users/' + S.uid + '/links').set({ items, at: Date.now() }).catch(() => busy('搜书网址没存到云端，检查网络后再试', 2500));
+}
+function manageLinks(after) {
+  const scrim = el('div', 'scrim'); const m = el('div', 'modal'); m.setAttribute('role', 'dialog');
+  const list = el('div', 'lk-list');
+  const name = el('input', 'lk-in'); name.placeholder = '名字，例如：豆瓣'; name.maxLength = 12;
+  const url = el('input', 'lk-in'); url.placeholder = 'https://…{q}…'; url.type = 'url'; url.autocapitalize = 'off'; url.spellcheck = false;
+  const msg = el('p', 'lk-msg');
+  const add = el('button', 'btn primary', '加进去'), close = el('button', 'btn', '完成');
+  const paint = () => {
+    list.textContent = '';
+    if (!S.links.length) list.append(el('p', '', '还没有。加一个之后，每本推荐下面都会多一个按钮，点了就带着书名去那里搜。'));
+    S.links.forEach((lk, i) => {
+      const row = el('div', 'lk-row'), t = el('div'); t.append(el('b', '', lk.name), el('small', '', lk.url));
+      const del = el('button', '', '删除'); del.onclick = () => { saveLinks(S.links.filter((_, j) => j !== i)); paint(); };
+      row.append(t, del); list.append(row);
+    });
+  };
+  add.onclick = () => {
+    const n = name.value.trim(), u = url.value.trim();
+    if (!n) { msg.textContent = '要取个名字，按钮上会显示它。'; return; }
+    if (!/^https?:\/\/\S+$/i.test(u)) { msg.textContent = '网址要 http:// 或 https:// 开头。'; return; }
+    if (S.links.length >= 6) { msg.textContent = '最多 6 个，删掉一个再加。'; return; }
+    saveLinks(S.links.concat([{ name: n, url: u }])); name.value = ''; url.value = ''; msg.textContent = ''; paint();
+  };
+  const done = () => { closeScrim(scrim); if (after) after(); };
+  close.onclick = done; scrim.onclick = e => { if (e.target === scrim) done(); };
+  m.append(el('h3', '', '搜书网址'),
+    el('p', '', '先去那个网站随便搜一本书，复制搜索结果页的网址，把书名那一段改成 {q}。例如豆瓣：https://search.douban.com/book/subject_search?search_text={q}。网址里没有 {q} 的话，书名会直接接在最后面。'),
+    list, name, url, msg, add, close);
+  paint(); scrim.append(m); document.body.append(scrim); name.focus();
+}
 async function openRecs() {
   if (!S.db) return;
   const scrim = el('div', 'scrim'); const m = el('div', 'modal'); m.setAttribute('role', 'dialog');
@@ -1041,7 +1097,11 @@ async function openRecs() {
       c.append(el('b', '', '《' + r.title + '》'), el('div', 'm2', [r.author, r.tag].filter(Boolean).join('　')), el('p', '', r.reason || ''));
       const cp = el('button', 'cp', '复制书名');
       cp.onclick = async () => { const ok = await copyText(r.title); cp.textContent = ok ? '已复制' : '复制失败'; cp.classList.toggle('done', ok); setTimeout(() => { cp.textContent = '复制书名'; cp.classList.remove('done'); }, 1800); };
-      c.append(cp); list.append(c);
+      const acts = el('div', 'acts'); acts.append(cp);
+      for (const lk of S.links) { const g = el('button', 'cp go', '🔍 ' + lk.name); g.onclick = () => openLink(lk, r.title); acts.append(g); }
+      const ad = el('button', 'cp add', S.links.length ? '⚙︎' : '＋ 搜书网址'); ad.setAttribute('aria-label', '设定搜书网址');
+      ad.onclick = () => manageLinks(() => draw(recs)); acts.append(ad);
+      c.append(acts); list.append(c);
     }
     copyAll.hidden = !recs.length;
   };
@@ -1588,6 +1648,8 @@ async function startSync(user) {
     S.remote = rows; LS.set('sz.lib', rows); rebuildBooks();
     const shd = Array.from(snap.docs).find(d => d.id === 'shelf' && d.exists);
     if (shd) { const g = (shd.data() || {}).groups; if (Array.isArray(g)) { S.groups = g.filter(x => typeof x === 'string'); LS.set('sz.groups', S.groups); } }
+    const lkd = Array.from(snap.docs).find(d => d.id === 'links' && d.exists);
+    if (lkd) { const it = (lkd.data() || {}).items; if (Array.isArray(it)) { S.links = it.filter(x => x && typeof x.name === 'string' && /^https?:\/\//i.test(String(x.url || ''))).slice(0, 6); LS.set('sz.links', S.links); } }
     const sd = Array.from(snap.docs).find(d => d.id === 'set_' + DEVKEY && d.exists);
     if (sd) { const rs = JSON.parse(JSON.stringify(sd.data())); if ((rs.at || 0) > (SET.at || 0)) { SET = Object.assign({}, DEF, rs); LS.set('sz.set', SET); applySettings(); } }
     else if (!snap.metadata.fromCache && SET.at) pushSettings();
