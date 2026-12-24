@@ -1044,8 +1044,9 @@ function linkUrl(tpl, q) {
 }
 function openLink(lk, title) {
   const u = linkUrl(lk.url, title);
-  const w = window.open(u, '_blank', 'noopener');
-  if (!w) location.href = u;
+  // a real link with target=_blank: always a new tab (window.open with noopener returns null, which used to send 书斋 itself away)
+  const a = document.createElement('a'); a.href = u; a.target = '_blank'; a.rel = 'noopener noreferrer';
+  document.body.append(a); a.click(); a.remove();
 }
 function saveLinks(items) {
   S.links = items; LS.set('sz.links', items);
