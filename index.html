@@ -1021,7 +1021,7 @@ async function recFetch(exclude, signal) {
       : r.status === 401 ? '被 Supabase 门口挡住：books-ai 的「Verify JWT」要关掉，关了按 Save。（原话：' + raw.slice(0, 100) + '）'
       : 'Supabase 回了 ' + r.status + '：' + raw.slice(0, 140));
   }
-  if (!j.ok) throw fail(j.error === 'nokey' ? '还没给 Claude 的钥匙：Supabase → Edge Functions → Secrets 加 ANTHROPIC_API_KEY。'
+  if (!j.ok) throw fail(j.error === 'nokey' ? '还没给 AI 的钥匙：Supabase → Edge Functions → Secrets 加 ' + (j.need || 'GEMINI_API_KEY') + '。'
     : j.error === 'auth' ? '登入过期了：登出再登入一次就好。' : String(j.error || '推荐失败了'));
   return j.recs;
 }
