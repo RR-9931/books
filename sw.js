@@ -2,8 +2,8 @@
    The app's own files are always fetched fresh when online (saved copy only when offline);
    libraries and fonts from the CDNs are kept once downloaded.
    Bump VERSION whenever this file changes. */
-const VERSION = 'sz-v4';
-const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest?v=4', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+const VERSION = 'sz-v5';
+const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest?v=5', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const LIBS = [
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.5/dist/umd/supabase.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
