@@ -1665,7 +1665,7 @@ async function blobFetch(id) {
 }
 async function signOut() {
   try { await SB.auth.signOut(); } catch (e) {}
-  ['sz.lib', 'sz.uid', 'sz.dirty', 'sz.groups', 'sz.recs', 'sz.recSeen'].forEach(k => LS.del(k));
+  ['sz.lib', 'sz.uid', 'sz.dirty', 'sz.groups', 'sz.recs', 'sz.recSeen', 'sz.daysall'].forEach(k => LS.del(k));
   try { Object.keys(localStorage).filter(k => /^sz\.(p|hl|t)\./.test(k)).forEach(k => localStorage.removeItem(k)); } catch (e) {}
   try { indexedDB.deleteDatabase('shuzhai'); } catch (e) {}
   location.reload();
@@ -1733,6 +1733,7 @@ async function startSync(user) {
   const t = setTimeout(() => setSync(navigator.onLine ? 'slow' : 'offline'), 10000);
   db.collection('data/users/' + uid).onSnapshot(snap => {
     if (!snap.metadata.fromCache) { clearTimeout(t); setSync(navigator.onLine ? 'ok' : 'offline'); flushRemote(); setTimeout(backfillCovers, 2000); S.allDocs = Array.from(snap.docs).filter(d => d.exists).map(d => ({ id: d.id, data: JSON.parse(JSON.stringify(d.data())) })); }
+    if (!snap.metadata.fromCache) { try { LS.set('sz.daysall', allDays()); } catch (e) {} }   /* 各设备加起来的每日秒数：密语相册的年终成绩单读 */
     if (snap.metadata.fromCache && snap.empty) return;
     const rows = [];
     for (const d of snap.docs) if (d.id.startsWith('book_') && d.exists) rows.push(Object.assign(JSON.parse(JSON.stringify(d.data())), { id: d.id.slice(5) }));
