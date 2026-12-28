@@ -1708,7 +1708,7 @@ function showAuth(mode) {
 /* ---------------- connect ---------------- */
 async function connect() {
   S.remote = LS.get('sz.lib', []); rebuildBooks(); await refreshCached(); renderLibrary();
-  if (IS_APP) $('#rFsBtn').hidden = true;
+  { const r = document.documentElement; if (!(r.requestFullscreen || r.webkitRequestFullscreen)) $('#rFsBtn').hidden = true; }
   if ('serviceWorker' in navigator && window.isSecureContext) { try { navigator.serviceWorker.register('sw.js'); } catch (e) {} }
   if (!window.supabase) { setSync(LS.get('sz.uid', '') ? 'offline' : 'err'); window.addEventListener('online', () => location.reload(), { once: true }); return; }
   if (!CFG.url || !CFG.key) { setSync('local'); showAuth('setup'); return; }
@@ -1902,7 +1902,7 @@ function showMsg(text, btn) {
 
 async function openBook(id) {
   const b = S.books.get(id); if (!b) return;
-  if (SET.autoFs && !fsEl() && !IS_APP) enterFsQuiet();
+  if (SET.autoFs && !fsEl()) enterFsQuiet();
   closeSheets(); $('#rToast').hidden = true;
   clearTimeout(S.leaveT); R.classList.remove('leaving');
   R.hidden = false; document.body.style.overflow = 'hidden'; chrome(false);
