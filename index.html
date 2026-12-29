@@ -21,6 +21,10 @@
 <link href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/lxgwwenkai-regular.css" rel="stylesheet">
 <link href="https://cdn.jsdelivr.net/npm/lxgw-wenkai-webfont@1.7.0/lxgwwenkai-bold.css" rel="stylesheet">
 <style>
+/* no blue/grey box when tapping anything (Samsung Internet / Chrome on Android) */
+html,*{-webkit-tap-highlight-color:transparent}
+:focus:not(:focus-visible){outline:none}
+
 :root{
   --bg:#eaeeec; --surface:#f7f9f8; --ink:#1c2523; --muted:#63706b; --line:#cfd8d4;
   --accent:#356f62; --accent-ink:#ffffff; --danger:#9c4236; --shadow:0 1px 2px rgba(20,30,28,.12),0 6px 18px rgba(20,30,28,.08);
