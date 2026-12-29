@@ -64,11 +64,11 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .head-actions .btn{white-space:nowrap}
 /* phone: title + 添加书籍 on one row, the four small buttons evenly on the next */
 @media (max-width:600px){
-  .lib-head{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px 8px;align-items:end}
-  .lib-head>div:first-child{grid-column:1 / 3;grid-row:1}
+  .lib-head{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) 44px;gap:12px 6px;align-items:end}
+  .lib-head>div:first-child{grid-column:1 / 4;grid-row:1}
   .head-actions{display:contents}
-  .head-actions #addBtn{grid-column:3 / 5;grid-row:1;justify-self:end;align-self:center}
-  .head-actions .btn:not(#addBtn){grid-row:2;width:100%;min-width:0;padding-left:4px;padding-right:4px;justify-content:center;overflow:hidden;text-overflow:ellipsis}
+  .head-actions #addBtn{grid-column:4 / 6;grid-row:1;justify-self:end;align-self:center}
+  .head-actions .btn:not(#addBtn){grid-row:2;width:100%;min-width:0;padding-left:2px;padding-right:2px;font-size:14px;justify-content:center;overflow:hidden;text-overflow:ellipsis}
   .head-actions .btn.icon:not(#addBtn){width:100%}
 }
 /* cover with a picture: small dark pills, kept off the ⋯ button and readable on any art */
@@ -115,6 +115,10 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .rec .acts{display:flex;flex-wrap:wrap;gap:6px}
 .rec .cp.go{color:var(--accent);border-color:var(--accent)}
 .rec .cp.add{color:var(--muted);border-style:dashed}
+.find-q{display:flex;gap:8px}.find-q input{flex:1;min-width:0;font-size:16px;padding:11px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink)}
+.find-go{display:flex;flex-wrap:wrap;gap:8px}.find-go .cp{border:1px solid var(--accent);color:var(--accent);background:var(--surface);border-radius:999px;padding:9px 16px;font-size:15px}
+.find-go .cp.add{color:var(--muted);border:1px dashed var(--line)}.find-go .cp:disabled{opacity:.45}
+.find-have{font-size:13px;color:var(--accent);margin:0}
 .lk-list{display:flex;flex-direction:column;gap:8px;margin:2px 0}
 .lk-row{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}
 .lk-row div{flex:1;min-width:0}
@@ -443,6 +447,7 @@ mark.hl.hn{text-decoration:underline dotted rgba(180,130,10,.9);text-decoration-
       <div class="sync"><span class="dot" id="syncDot"></span><span id="syncText">正在连接…</span></div>
     </div>
     <div class="head-actions">
+      <button class="btn" id="findBtn">🔍 找书</button>
       <button class="btn" id="recBtn" hidden>✨ 荐书</button>
       <button class="btn" id="hlBtn">✎ 划线</button>
       <button class="btn" id="statBtn">📊 统计</button>
@@ -1151,7 +1156,7 @@ function manageLinks(after) {
   const add = el('button', 'btn primary', '加进去'), close = el('button', 'btn', '完成');
   const paint = () => {
     list.textContent = '';
-    if (!S.links.length) list.append(el('p', '', '还没有。加一个之后，每本推荐下面都会多一个按钮，点了就带着书名去那里搜。'));
+    if (!S.links.length) list.append(el('p', '', '还没有。加一个之后，「找书」和每本推荐下面都会多一个按钮，点了就带着书名去那里搜。'));
     S.links.forEach((lk, i) => {
       const row = el('div', 'lk-row'), t = el('div'); t.append(el('b', '', lk.name), el('small', '', lk.url));
       const del = el('button', '', '删除'); del.onclick = () => { saveLinks(S.links.filter((_, j) => j !== i)); paint(); };
@@ -1225,6 +1230,38 @@ async function openRecs() {
   if (last.length) { status.textContent = '上次的推荐。想要新的就按「换一批」。'; draw(last); } else fetchRecs(false);
 }
 $('#recBtn').onclick = openRecs;
+
+/* 🔍 找书: type any title, jump to the reader's own search sites with it */
+function openBookFind() {
+  const scrim = el('div', 'scrim'); const m = el('div', 'modal'); m.setAttribute('role', 'dialog');
+  const form = el('form', 'find-q'); const q = el('input'); q.type = 'search'; q.placeholder = '书名或作者'; q.enterKeyHint = 'search'; q.value = LS.get('sz.findQ', '');
+  form.append(q);
+  const have = el('p', 'find-have'); have.hidden = true;
+  const go = el('div', 'find-go'); const close = el('button', 'btn', '关闭');
+  const done = () => closeScrim(scrim);
+  close.onclick = done; scrim.onclick = e => { if (e.target === scrim) done(); };
+  const norm = t => String(t || '').replace(/[《》\s]/g, '').toLowerCase();
+  const check = () => {
+    const v = norm(q.value); have.hidden = true;
+    go.querySelectorAll('.cp.go').forEach(b => { b.disabled = !v; });
+    if (v.length < 2) return;
+    const hit = [...S.books.values()].find(b => norm(b.title).includes(v) || v.includes(norm(b.title)) && norm(b.title).length >= 2);
+    if (hit) { have.textContent = '书架上已经有《' + hit.title + '》了'; have.hidden = false; }
+  };
+  const run = lk => { const v = q.value.trim(); if (!v) { q.focus(); return; } LS.set('sz.findQ', v); openLink(lk, v); };
+  const paint = () => {
+    go.textContent = '';
+    for (const lk of S.links) { const b = el('button', 'cp go', '🔍 ' + lk.name); b.type = 'button'; b.onclick = () => run(lk); go.append(b); }
+    const ad = el('button', 'cp add', S.links.length ? '⚙︎ 搜书网址' : '＋ 先加一个搜书网址'); ad.type = 'button';
+    ad.onclick = () => manageLinks(paint); go.append(ad);
+    check();
+  };
+  form.onsubmit = e => { e.preventDefault(); if (S.links.length) run(S.links[0]); else manageLinks(paint); };
+  q.oninput = check;
+  m.append(el('h3', '', '找书'), el('p', '', '打书名，再按要去哪个网站搜。按键盘上的搜索，就用第一个网址。'), form, have, go, close);
+  paint(); scrim.append(m); document.body.append(scrim); q.focus(); q.select();
+}
+$('#findBtn').onclick = openBookFind;
 
 /* ---------------- text decoding & parsing ---------------- */
 function decodeText(buf) {
