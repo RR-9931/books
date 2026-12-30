@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>书斋</title>
-<link rel="manifest" href="manifest.webmanifest?v=6">
+<link rel="manifest" href="manifest.webmanifest?v=7">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#eaeeec">
@@ -122,6 +122,10 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .find-q{display:flex;gap:8px}.find-q input{flex:1;min-width:0;font-size:16px;padding:11px 14px;border:1px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink)}
 .find-go{display:flex;flex-wrap:wrap;gap:8px}.find-go .cp{border:1px solid var(--accent);color:var(--accent);background:var(--surface);border-radius:999px;padding:9px 16px;font-size:15px}
 .find-go .cp.add{color:var(--muted);border:1px dashed var(--line)}.find-go .cp:disabled{opacity:.45}
+.share-list{display:flex;flex-direction:column;gap:6px;max-height:50vh;overflow:auto}
+.share-row{display:flex;gap:12px;align-items:center;padding:10px 12px;border:1px solid var(--line);border-radius:12px;cursor:pointer}
+.share-row input{width:20px;height:20px;accent-color:var(--accent);flex:none}
+.share-row div{min-width:0}.share-row b{display:block;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.share-row small{color:var(--ink2,var(--muted));font-size:12px}
 .find-have{font-size:13px;color:var(--accent);margin:0}
 .lk-list{display:flex;flex-direction:column;gap:8px;margin:2px 0}
 .lk-row{display:flex;align-items:center;gap:10px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--bg)}
@@ -1764,6 +1768,45 @@ async function connect() {
   }
   startSync(session.user);
 }
+/* files shared into 书斋 (分享 → 书斋 from Downloads / My Files): ask which ones go on the shelf */
+async function checkShared() {
+  if (S.shareBusy || !('caches' in window)) return;
+  let c, keys;
+  try { c = await caches.open('szshare'); keys = (await c.keys()).filter(r => r.url.includes('/__shared/')); } catch (e) { return; }
+  if (!keys.length) { if (/[?&]shared=1/.test(location.search)) history.replaceState(null, '', location.pathname); return; }
+  S.shareBusy = true;
+  const files = [];
+  for (const k of keys) {
+    try { const r = await c.match(k); const b = await r.blob(); files.push({ key: k, file: new File([b], decodeURIComponent(r.headers.get('x-name') || 'book'), { type: b.type }) }); } catch (e) {}
+  }
+  const scrim = el('div', 'scrim'); const m = el('div', 'modal'); m.setAttribute('role', 'dialog');
+  const list = el('div', 'share-list'); const boxes = [];
+  const norm = t => String(t || '').replace(/\.[a-z0-9]+$/i, '').replace(/[《》\s]/g, '').toLowerCase();
+  const titles = [...S.books.values()].map(b => norm(b.title));
+  for (const f of files) {
+    const row = el('label', 'share-row'); const cb = el('input'); cb.type = 'checkbox';
+    const dup = titles.includes(norm(f.file.name));
+    cb.checked = !dup; boxes.push(cb);
+    const t = el('div'); t.append(el('b', '', f.file.name), el('small', '', (f.file.size / 1048576).toFixed(1) + ' MB' + (dup ? ' · 书架上好像已经有了' : '')));
+    row.append(cb, t); list.append(row);
+  }
+  const add = el('button', 'btn primary', '加入书架'); const skip = el('button', 'btn', '都不要');
+  const finish = async (pick) => {
+    closeScrim(scrim);
+    for (const f of files) { try { await c.delete(f.key); } catch (e) {} }
+    history.replaceState(null, '', location.pathname);
+    S.shareBusy = false;
+    if (pick.length) await importFiles(pick);
+  };
+  add.onclick = () => finish(files.filter((_, i) => boxes[i].checked).map(f => f.file));
+  skip.onclick = () => finish([]);
+  const upd = () => { const n = boxes.filter(b => b.checked).length; add.disabled = !n; add.textContent = n ? '加入书架（' + n + ' 本）' : '加入书架'; };
+  boxes.forEach(b => b.onchange = upd); upd();
+  m.append(el('h3', '', '收到 ' + files.length + ' 个文件'), el('p', '', '勾选要加进书架的。'), list, add, skip);
+  scrim.append(m); document.body.append(scrim);
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.db) checkShared(); });
+
 async function startSync(user) {
   $('#auth').hidden = true;
   const uid = user.id; S.email = user.email || '';
@@ -1773,6 +1816,7 @@ async function startSync(user) {
   const db = makeDb(uid), assets = makeAssets(uid);
   S.db = db; S.uid = uid; S.assets = assets;
   $('#recBtn').hidden = false;
+  setTimeout(checkShared, 600);
   const t = setTimeout(() => setSync(navigator.onLine ? 'slow' : 'offline'), 10000);
   db.collection('data/users/' + uid).onSnapshot(snap => {
     if (!snap.metadata.fromCache) { clearTimeout(t); setSync(navigator.onLine ? 'ok' : 'offline'); flushRemote(); setTimeout(backfillCovers, 2000); S.allDocs = Array.from(snap.docs).filter(d => d.exists).map(d => ({ id: d.id, data: JSON.parse(JSON.stringify(d.data())) })); }

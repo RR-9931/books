@@ -2,8 +2,9 @@
    The app's own files are always fetched fresh when online (saved copy only when offline);
    libraries and fonts from the CDNs are kept once downloaded.
    Bump VERSION whenever this file changes. */
-const VERSION = 'sz-v6';
-const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest?v=6', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
+const VERSION = 'sz-v7';
+const SHARE = 'szshare';   // not 'sz-…', so updates don't wipe files waiting to be added
+const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest?v=7', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const LIBS = [
   'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.50.5/dist/umd/supabase.js',
   'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
@@ -30,6 +31,22 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const req = e.request;
+  // "分享 → 书斋" from the file manager / Downloads: keep the files, then open 书斋 to ask which to add
+  if (req.method === 'POST' && new URL(req.url).searchParams.has('share-target')) {
+    e.respondWith((async () => {
+      try {
+        const fd = await req.formData();
+        const c = await caches.open(SHARE);
+        let i = 0;
+        for (const f of fd.getAll('books')) {
+          if (!f || typeof f === 'string' || !f.size) continue;
+          await c.put('./__shared/' + Date.now() + '-' + (i++), new Response(f, { headers: { 'x-name': encodeURIComponent(f.name || 'book'), 'content-type': f.type || 'application/octet-stream' } }));
+        }
+      } catch (err) {}
+      return Response.redirect('./?shared=1', 303);
+    })());
+    return;
+  }
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.hostname.endsWith('supabase.co')) return;            // sync traffic: never cache
