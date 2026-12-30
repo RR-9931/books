@@ -5,7 +5,8 @@
   "lang": "zh-CN",
   "start_url": "./",
   "scope": "./",
-  "display": "standalone",
+  "display": "fullscreen",
+  "display_override": ["fullscreen", "standalone"],
   "background_color": "#eaeeec",
   "theme_color": "#eaeeec",
   "icons": [
