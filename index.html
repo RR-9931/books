@@ -231,6 +231,13 @@ body.selecting .lib{padding-bottom:130px}
 .rbar{position:absolute;left:0;right:0;z-index:5;background:var(--rbg);color:var(--rink);border-color:var(--rline);
   transition:transform .22s ease,opacity .22s ease;font-family:var(--ui)}
 .rbar.top{top:0;padding:calc(env(safe-area-inset-top,0px) + 6px) 10px 8px;border-bottom:1px solid var(--rline);display:flex;align-items:center;gap:8px}
+/* our own status row (fullscreen only): time left, battery right, camera hole stays free in the middle */
+.rstat{display:none}
+.reader.fs .rstat{position:absolute;top:0;left:0;right:0;height:max(env(safe-area-inset-top,0px),26px);padding:0 24px;display:flex;align-items:center;justify-content:space-between;font-size:13px;color:var(--rink);opacity:.8;font-variant-numeric:tabular-nums;pointer-events:none}
+.rstat span{display:inline-flex;align-items:center;gap:6px}
+.rstat .bat{width:22px;height:11px;border:1.2px solid currentColor;border-radius:3px;padding:1.2px;box-sizing:border-box}
+.rstat .bat i{display:block;height:100%;background:currentColor;border-radius:1px}
+.reader.fs .rbar.top{padding-top:calc(max(env(safe-area-inset-top,0px),26px) + 6px)}
 .rbar.bottom{bottom:0;padding:10px 14px calc(env(safe-area-inset-bottom,0px) + 10px);border-top:1px solid var(--rline)}
 .reader:not(.chrome) .rbar.top{transform:translateY(-100%);opacity:0;pointer-events:none}
 .reader:not(.chrome) .rbar.bottom{transform:translateY(100%);opacity:0;pointer-events:none}
@@ -486,6 +493,7 @@ mark.hl.hn{text-decoration:underline dotted rgba(180,130,10,.9);text-decoration-
   <div class="scroller" id="scroller"><article class="content" id="content"></article></div>
   <div class="rmini" id="rMini"></div>
   <header class="rbar top">
+    <div class="rstat" id="rStat"><span id="rsTime"></span><span id="rsBat" hidden><b id="rsNet" hidden>离线</b><em id="rsPct" style="font-style:normal"></em><div class="bat"><i id="rsFill"></i></div></span></div>
     <button class="rbtn" id="rBack">‹ 书架</button>
     <div class="rtitle" id="rTitle"></div>
     <button class="rbtn" id="rScBtn" hidden>繁</button>
@@ -1975,13 +1983,24 @@ applySettings();
 
 function curOffset() { const m = scroller.scrollHeight - scroller.clientHeight; return m > 0 ? scroller.scrollTop / m : 0; }
 function setOffset(off) { const m = scroller.scrollHeight - scroller.clientHeight; scroller.scrollTop = Math.round(Math.max(0, Math.min(1, off)) * m); }
-// reading = fullscreen; tap the middle (toolbars out) = leave fullscreen so Android's status bar shows the time and notifications
+// stay fullscreen even with the toolbars out: the top bar shows its own time and battery instead of Android's status bar
 function chrome(on) {
   R.classList.toggle('chrome', on);
-  if (!S.cur || !SET.autoFs || S.fsOff || APP_FS) return;
-  if (on) { if (fsEl()) { S.fsByChrome = true; try { const p = (document.exitFullscreen || document.webkitExitFullscreen).call(document); if (p && p.catch) p.catch(() => {}); } catch (e) {} } }
-  else if (!fsEl()) { enterFsQuiet(); armFs(); }
+  if (on) paintStat();
+  if (!S.cur || !SET.autoFs || S.fsOff || APP_FS || fsEl()) return;
+  enterFsQuiet(); armFs();
 }
+var battery = null;
+function paintStat() {
+  const d = new Date();
+  $('#rsTime').textContent = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') + '　' + (d.getMonth() + 1) + '月' + d.getDate() + '日 周' + '日一二三四五六'[d.getDay()];
+  $('#rsNet').hidden = navigator.onLine;
+  $('#rsBat').hidden = !battery && navigator.onLine;
+  document.querySelector('#rStat .bat').hidden = !battery;
+  if (battery) { const n = Math.round(battery.level * 100); $('#rsPct').textContent = (battery.charging ? '⚡' : '') + n + '%'; $('#rsFill').style.width = n + '%'; }
+}
+if (navigator.getBattery) navigator.getBattery().then(b => { battery = b; paintStat(); b.onlevelchange = b.onchargingchange = paintStat; }).catch(() => {});
+setInterval(() => { if (R.classList.contains('chrome')) paintStat(); }, 5000);
 function closeSheets() { hideSheet($('#sheetToc')); hideSheet($('#sheetAa')); hideSheet($('#sheetFind')); }
 const anySheet = () => [...R.querySelectorAll('.sheet')].some(x => !x.hidden);
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = closeSheets);
@@ -2682,12 +2701,12 @@ function armFs() {
   const go = () => {
     document.removeEventListener('pointerup', go, true); document.removeEventListener('touchend', go, true); document.removeEventListener('click', go, true);
     S.fsArmed = false;
-    if (S.cur && SET.autoFs && !S.fsOff && !fsEl() && !R.classList.contains('chrome')) enterFsQuiet();
+    if (S.cur && SET.autoFs && !S.fsOff && !fsEl()) enterFsQuiet();
   };
   document.addEventListener('pointerup', go, true); document.addEventListener('touchend', go, true); document.addEventListener('click', go, true);
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && S.cur && SET.autoFs && !S.fsOff && !fsEl() && !APP_FS && !R.classList.contains('chrome')) { enterFsQuiet(); armFs(); }
+  if (document.visibilityState === 'visible' && S.cur && SET.autoFs && !S.fsOff && !fsEl() && !APP_FS) { enterFsQuiet(); armFs(); }
 });
 function fsHelp() {
   const toast = $('#rToast'); toast.textContent = '';
@@ -2696,7 +2715,7 @@ function fsHelp() {
   toast.append(x); toast.hidden = false;
   setTimeout(() => { toast.hidden = true; }, 6000);
 }
-function syncFsLabel() { $('#rFsBtn').textContent = S.fsOff ? '全屏' : '不要全屏'; if (fsEl()) R.classList.remove('chrome'); }
+function syncFsLabel() { $('#rFsBtn').textContent = S.fsOff ? '全屏' : '不要全屏'; R.classList.toggle('fs', !!fsEl() || APP_FS); }
 document.addEventListener('fullscreenchange', syncFsLabel);
 document.addEventListener('webkitfullscreenchange', syncFsLabel);
 document.addEventListener('fullscreenerror', () => { if (!quietFs) fsHelp(); });

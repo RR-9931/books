@@ -2,7 +2,7 @@
    The app's own files are always fetched fresh when online (saved copy only when offline);
    libraries and fonts from the CDNs are kept once downloaded.
    Bump VERSION whenever this file changes. */
-const VERSION = 'sz-v8';
+const VERSION = 'sz-v9';
 const SHARE = 'szshare';   // not 'sz-…', so updates don't wipe files waiting to be added
 const SHELL = ['./', './index.html', './config.js', './manifest.webmanifest?v=8', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 const LIBS = [
