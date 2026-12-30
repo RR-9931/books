@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>书斋</title>
-<link rel="manifest" href="manifest.webmanifest?v=7">
+<link rel="manifest" href="manifest.webmanifest?v=8">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#eaeeec">
@@ -1975,7 +1975,13 @@ applySettings();
 
 function curOffset() { const m = scroller.scrollHeight - scroller.clientHeight; return m > 0 ? scroller.scrollTop / m : 0; }
 function setOffset(off) { const m = scroller.scrollHeight - scroller.clientHeight; scroller.scrollTop = Math.round(Math.max(0, Math.min(1, off)) * m); }
-function chrome(on) { R.classList.toggle('chrome', on); }
+// reading = fullscreen; tap the middle (toolbars out) = leave fullscreen so Android's status bar shows the time and notifications
+function chrome(on) {
+  R.classList.toggle('chrome', on);
+  if (!S.cur || !SET.autoFs || S.fsOff || APP_FS) return;
+  if (on) { if (fsEl()) { S.fsByChrome = true; try { const p = (document.exitFullscreen || document.webkitExitFullscreen).call(document); if (p && p.catch) p.catch(() => {}); } catch (e) {} } }
+  else if (!fsEl()) { enterFsQuiet(); armFs(); }
+}
 function closeSheets() { hideSheet($('#sheetToc')); hideSheet($('#sheetAa')); hideSheet($('#sheetFind')); }
 const anySheet = () => [...R.querySelectorAll('.sheet')].some(x => !x.hidden);
 document.querySelectorAll('[data-close]').forEach(b => b.onclick = closeSheets);
@@ -1989,7 +1995,8 @@ function showMsg(text, btn) {
 
 async function openBook(id) {
   const b = S.books.get(id); if (!b) return;
-  if (SET.autoFs && !fsEl() && !APP_FS) { S.fsOff = false; enterFsQuiet(); armFs(); }
+  S.fsOff = false; syncFsLabel();
+  if (SET.autoFs && !fsEl() && !APP_FS) { enterFsQuiet(); armFs(); }
   closeSheets(); $('#rToast').hidden = true;
   clearTimeout(S.leaveT); R.classList.remove('leaving');
   R.hidden = false; document.body.style.overflow = 'hidden'; chrome(false);
@@ -2675,12 +2682,12 @@ function armFs() {
   const go = () => {
     document.removeEventListener('pointerup', go, true); document.removeEventListener('touchend', go, true); document.removeEventListener('click', go, true);
     S.fsArmed = false;
-    if (S.cur && SET.autoFs && !S.fsOff && !fsEl()) enterFsQuiet();
+    if (S.cur && SET.autoFs && !S.fsOff && !fsEl() && !R.classList.contains('chrome')) enterFsQuiet();
   };
   document.addEventListener('pointerup', go, true); document.addEventListener('touchend', go, true); document.addEventListener('click', go, true);
 }
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && S.cur && SET.autoFs && !S.fsOff && !fsEl() && !APP_FS) { enterFsQuiet(); armFs(); }
+  if (document.visibilityState === 'visible' && S.cur && SET.autoFs && !S.fsOff && !fsEl() && !APP_FS && !R.classList.contains('chrome')) { enterFsQuiet(); armFs(); }
 });
 function fsHelp() {
   const toast = $('#rToast'); toast.textContent = '';
@@ -2689,19 +2696,20 @@ function fsHelp() {
   toast.append(x); toast.hidden = false;
   setTimeout(() => { toast.hidden = true; }, 6000);
 }
-function syncFsLabel() { $('#rFsBtn').textContent = fsEl() ? '退出全屏' : '全屏'; if (fsEl()) chrome(false); }
+function syncFsLabel() { $('#rFsBtn').textContent = S.fsOff ? '全屏' : '不要全屏'; if (fsEl()) R.classList.remove('chrome'); }
 document.addEventListener('fullscreenchange', syncFsLabel);
 document.addEventListener('webkitfullscreenchange', syncFsLabel);
 document.addEventListener('fullscreenerror', () => { if (!quietFs) fsHelp(); });
 document.addEventListener('webkitfullscreenerror', () => { if (!quietFs) fsHelp(); });
 $('#rFsBtn').onclick = async () => {
-  if (fsEl()) { S.fsOff = true; try { await (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {} return; }
-  S.fsOff = false;
+  // the button now means "read in fullscreen or not" for this book
+  if (!S.fsOff) { S.fsOff = true; syncFsLabel(); if (fsEl()) { try { await (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {} } return; }
+  S.fsOff = false; syncFsLabel();
   const r = document.documentElement;
   const req = r.requestFullscreen || r.webkitRequestFullscreen;
   if (!req || (document.fullscreenEnabled === false && !document.webkitFullscreenEnabled)) { fsHelp(); return; }
   try { await req.call(r, { navigationUI: 'hide' }); } catch (e) { fsHelp(); return; }
-  chrome(false);
+  R.classList.remove('chrome');
   setTimeout(() => { if (!fsEl()) fsHelp(); }, 700);
 };
 
