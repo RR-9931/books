@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>书斋</title>
-<link rel="manifest" href="manifest.webmanifest?v=5">
+<link rel="manifest" href="manifest.webmanifest?v=6">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
 <meta name="theme-color" content="#eaeeec">
@@ -1610,7 +1610,9 @@ document.addEventListener('visibilitychange', () => {
 });
 
 /* ---------------- Supabase backend ---------------- */
-const IS_APP = (() => { try { return matchMedia('(display-mode: standalone)').matches || navigator.standalone === true; } catch (e) { return false; } })();
+const IS_APP = (() => { try { return matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true; } catch (e) { return false; } })();
+// installed with manifest display:fullscreen → Android keeps the app immersive by itself, even after switching apps
+const APP_FS = (() => { try { return matchMedia('(display-mode: fullscreen)').matches && !document.fullscreenElement; } catch (e) { return false; } })();
 const CFG = (() => { const c = window.SZ_CONFIG || {}, l = LS.get('sz.cfg', {}); return { url: (c.url || l.url || '').trim().replace(/\/+$/, ''), key: (c.key || l.key || '').trim() }; })();
 let SB = null;
 function sbClient() {
@@ -1749,7 +1751,7 @@ function showAuth(mode) {
 /* ---------------- connect ---------------- */
 async function connect() {
   S.remote = LS.get('sz.lib', []); rebuildBooks(); await refreshCached(); renderLibrary();
-  { const r = document.documentElement; if (!(r.requestFullscreen || r.webkitRequestFullscreen)) $('#rFsBtn').hidden = true; }
+  { const r = document.documentElement; if (APP_FS || !(r.requestFullscreen || r.webkitRequestFullscreen)) $('#rFsBtn').hidden = true; }
   if ('serviceWorker' in navigator && window.isSecureContext) { try { navigator.serviceWorker.register('sw.js'); } catch (e) {} }
   if (!window.supabase) { setSync(LS.get('sz.uid', '') ? 'offline' : 'err'); window.addEventListener('online', () => location.reload(), { once: true }); return; }
   if (!CFG.url || !CFG.key) { setSync('local'); showAuth('setup'); return; }
@@ -1943,7 +1945,7 @@ function showMsg(text, btn) {
 
 async function openBook(id) {
   const b = S.books.get(id); if (!b) return;
-  if (SET.autoFs && !fsEl()) enterFsQuiet();
+  if (SET.autoFs && !fsEl() && !APP_FS) { S.fsOff = false; enterFsQuiet(); armFs(); }
   closeSheets(); $('#rToast').hidden = true;
   clearTimeout(S.leaveT); R.classList.remove('leaving');
   R.hidden = false; document.body.style.overflow = 'hidden'; chrome(false);
@@ -2621,6 +2623,21 @@ function enterFsQuiet() {
   quietFs = true; setTimeout(() => { quietFs = false; }, 1500);
   try { const p = req.call(r, { navigationUI: 'hide' }); if (p && p.catch) p.catch(() => {}); } catch (e) {}
 }
+// Android drops page fullscreen when you leave the app, and a page may only ask for it again after a touch:
+// so the first touch after coming back (or after a refused auto request) quietly puts it back.
+function armFs() {
+  if (S.fsArmed || APP_FS) return;
+  S.fsArmed = true;
+  const go = () => {
+    document.removeEventListener('pointerup', go, true); document.removeEventListener('touchend', go, true); document.removeEventListener('click', go, true);
+    S.fsArmed = false;
+    if (S.cur && SET.autoFs && !S.fsOff && !fsEl()) enterFsQuiet();
+  };
+  document.addEventListener('pointerup', go, true); document.addEventListener('touchend', go, true); document.addEventListener('click', go, true);
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && S.cur && SET.autoFs && !S.fsOff && !fsEl() && !APP_FS) { enterFsQuiet(); armFs(); }
+});
 function fsHelp() {
   const toast = $('#rToast'); toast.textContent = '';
   toast.append(el('span', '', '这里不允许网页全屏（iPhone 和部分 app 内浏览器有这个限制）。阅读时上下工具栏会自动隐藏，只剩正文。'));
@@ -2634,7 +2651,8 @@ document.addEventListener('webkitfullscreenchange', syncFsLabel);
 document.addEventListener('fullscreenerror', () => { if (!quietFs) fsHelp(); });
 document.addEventListener('webkitfullscreenerror', () => { if (!quietFs) fsHelp(); });
 $('#rFsBtn').onclick = async () => {
-  if (fsEl()) { try { await (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {} return; }
+  if (fsEl()) { S.fsOff = true; try { await (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {} return; }
+  S.fsOff = false;
   const r = document.documentElement;
   const req = r.requestFullscreen || r.webkitRequestFullscreen;
   if (!req || (document.fullscreenEnabled === false && !document.webkitFullscreenEnabled)) { fsHelp(); return; }
